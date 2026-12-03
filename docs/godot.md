@@ -75,6 +75,9 @@ tar xf godot-4.7.2-stable.tar.gz && cd godot-4.7.2-stable
 - **4.7 起 `library=yes` 已废弃**，必须是 `library_type=shared_library`；
   用旧参数会得到可执行文件，**不会导出嵌入用的 C 接口**
 - 官方发行版二进制（`Godot_v4.7.2-stable_linux.x86_64`）同理：只能跑工程，**不能当库用**
+- **本地不留编辑器二进制**：`project/` 里只有一个空 `Node`（`main.tscn` 51 字节），
+  逻辑全在 Lua，编辑器打开也看不到一行代码、更跑不起游戏 → 146 MB 白占，已删；
+  真要开再下（仅 `.tscn` 手工校验才用得上）
 
 编译产物要导出的入口（x86_64 mangled）：
 
