@@ -11,10 +11,12 @@
 -- 截屏用 lite 自带 liblite_capture.so（FFI，无外部命令）。
 -- 注意：native_reader 优先使用应用自截图（SDL_RenderReadPixels），X11 截图仅作兜底。
 
+-- 本文件所在目录进 package.path：require("xdo") 与 cwd 无关
+package.path = (debug.getinfo(1, "S").source or ""):match("^@(.*)/[^/]+$") .. "/?.lua;" .. package.path
+
 local ffi = require("ffi")
--- vendored 版本：本目录的 xdo.lua 优先（整仓独立发展），没有才回落到 lite 的 ffi.xdo
-local okx, XdoM = pcall(require, "xdo")
-local Xdo = okx and XdoM or require("ffi.xdo")
+-- 同目录的 xdo.lua（vendored 快照，本仓自己维护；不再回落到 lite 的 ffi.xdo）
+local Xdo = require("xdo")
 
 local M = {}
 
@@ -67,21 +69,16 @@ M.display = display
 
 local function capture_lib()
     if M._capture_lib ~= nil then return M._capture_lib or nil end
-    -- 顺序与 ffi/libfind.lua 一致（$LITE_ROOT/build → lib → 老布局绝对路径 → 裸名），
-    -- 但本文件要能整对拷给别的项目，所以候选表内联，不 require lite 的模块。
-    local root = os.getenv("LITE_ROOT")
-    -- 本文件所在目录（= 仓库 tools/gui/）：vendored 的 lib/liblite_capture.so 优先，
-    -- 这样拷进仓库就能独立跑，不依赖 lite 装在哪。
+    -- 只认仓库里这份（tools/gui/lib/liblite_capture.so）。不列 lite 的安装路径：
+    -- 那是另一份可能更旧的 .so，静默命中会让人以为改的是本仓代码。
     local here = (debug.getinfo(1, "S").source or ""):match("^@(.*)/[^/]+$")
-    local candidates = {
-        here and (here .. "/lib/liblite_capture.so"),
-        os.getenv("ISO_CAPTURE_LIB"),
-        root and (root:gsub("/+$", "") .. "/build/liblite_capture.so"),
-        root and (root:gsub("/+$", "") .. "/lib/liblite_capture.so"),
-        "/usr/local/share/lite/build/liblite_capture.so",
-        "/usr/local/share/lite/lib/liblite_capture.so",
-        "liblite_capture.so",
-    }
+    -- 注意：这里的 nil 必须"跳过"而不是占位。写成 {os.getenv(...), x, y} 时，
+    -- 环境变量没设 → 首元素 nil → ipairs 在 index 1 立刻停，整个表等于空。
+    local candidates = {}
+    local function add(p) if p then candidates[#candidates + 1] = p end end
+    add(os.getenv("ISO_CAPTURE_LIB"))       -- 显式覆盖（测试 / 换实现）
+    add(here and (here .. "/lib/liblite_capture.so"))
+    add("liblite_capture.so")
     for _, path in ipairs(candidates) do
         if path then
             local f = io.open(path, "rb")
