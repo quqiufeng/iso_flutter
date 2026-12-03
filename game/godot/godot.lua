@@ -428,7 +428,9 @@ local function inp()
 end
 function G.key_down(name) return mcall(inp(), "Input", "is_key_pressed", {v_int(type(name) == "number" and name or (KEYS[name] or 0))}, "bool") end
 function G.mouse_down(btn) return mcall(inp(), "Input", "is_mouse_button_pressed", {v_int(btn or 1)}, "bool") end
-function G.mouse_pos() local v = mcall(inp(), "Input", "get_mouse_position", nil, "vec2"); return v[1], v[2] end
+-- Godot 4 的 Input 已没有 get_mouse_position（实测 4.7.2 返回 nil）：
+-- 窗口内坐标走 root Viewport，屏幕坐标走 DisplayServer。
+function G.mouse_pos() local v = mcall(root, "Viewport", "get_mouse_position", nil, "vec2"); return v[1], v[2] end
 -- 边沿触发：has_just_pressed 不行（那是 GDScript InputEvent），自己做按下沿检测
 local prev_key, prev_mouse = {}, false
 function G.key_pressed(name)   -- 本帧刚按下（沿）
