@@ -35,3 +35,11 @@ preview_*.png
 # README 展示用 GIF（例外）
 !/viking_walk_big_512.gif
 !/viking_walk_small_512_left.gif
+
+# lite 会话记忆（本地状态，不进仓库）
+mem.bin
+mem.idx
+mem.lock
+
+# Godot 本地构建产物（libgodot.so 108MB，见 docs/godot.md 自行编译）
+/game/godot/project/*.pck

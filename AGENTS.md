@@ -84,9 +84,26 @@
 
 见仓库根 `README.md`（架构、技术栈、原理、双引擎、流水线）。
 
+## 4.5 双引擎：LÖVE 与 Godot 各一套代码（不做中间层）
+
+同一个游戏两个引擎 = **两套独立实现**，各自演进，不共享抽象层。Godot 版玩法/渲染/输入/抓帧**全是纯 Lua**
+（LuaJIT FFI 直调 libgodot，不写 GDScript），细节见 `docs/godot.md`。
+
+```bash
+bin/dev.sh game/godot                    # Godot 版热重载（改 .lua 存盘即重启）
+bin/godot.sh run                         # 窗口跑
+bin/godot.sh shot ~/iso_gen/x.png 120    # 跑 N 帧抓一张
+bin/godot.sh capture ~/iso_gen/cap ult   # AUTO=ult|whirl 连拍 + 运动自检（同 LÖVE）
+bin/godot.sh gif ~/iso_gen/cap ~/iso_gen/cap.gif 20
+```
+
+- Sim 仍复用 `iso_engine/lib/lua/game/`（纯 Lua、引擎无关）；
+- `bin/motion.sh`、录屏等**只吃 PNG** 的工具仓库级共享；
+- 抓帧可复现：`CAPTURE_DIR`/`OUT` 时走固定步长 `dt=1/60`。
+
 ## 5. 蓝图：AI 游戏开发系统
 
-把引擎封装成"AI 可驱动"的游戏运行时（Sim 纯 Lua / **Render LÖVE** + headless 步进 + 输入注入/回放 + 状态内省），
+把引擎封装成"AI 可驱动"的游戏运行时（Sim 纯 Lua / **Render LÖVE 或 Godot** + headless 步进 + 输入注入/回放 + 状态内省），
 接上 agent 闭环 → **人类给想法与意见，AI 自己开发/试玩/看画面/迭代**。见 `docs/ai-game-system.md`；闭环方法论见 `docs/automation.md`。
 
 ## 6. 自驱视觉闭环：**截图 → 识别 → 调整**（agent 自己跑、自己看、自己改）

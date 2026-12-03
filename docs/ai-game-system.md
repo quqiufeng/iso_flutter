@@ -49,10 +49,13 @@
   └───────────────┬───────────────┘
                   │  状态
   ┌───────────────┴───────────────┐
-  │   Render（LÖVE / Flutter）     │   ← 游戏用 LÖVE；Flutter 只做等距图/工具
+  │ Render（LÖVE / Godot）         │   ← 游戏用 LÖVE 或 Godot（两套独立代码）
   └───────────────────────────────┘
 ```
-> **游戏框架是 LÖVE**：`game/love`、`game/tetris` 用 `love` 跑；Flutter（`app/`）只负责等距矢量图与离屏导出，**不做游戏渲染**。
+> **游戏运行时有两个，各一套代码**：`game/love`、`game/tetris` 用 `love` 跑；
+> `game/godot` 用 **纯 Lua + LuaJIT FFI 直调 `libgodot.so`** 跑（无 GDScript）。
+> Flutter（`app/`）只负责等距矢量图与离屏导出，**不做游戏渲染**。两套不共享抽象，
+> 只共享纯 Lua 的 Sim（它本来就不依赖引擎）。
 
 **为什么这么分**：Sim 是**纯 Lua、确定性、无 Flutter** →
 AI 可以在**自己的 LuaJIT 里**直接 `require` 并运行它（`step/act/state`），**连 FFI 都不需要**；
@@ -128,7 +131,8 @@ AI 可以在**自己的 LuaJIT 里**直接 `require` 并运行它（`step/act/st
 | 层 | 选型 | 说明 |
 |---|---|---|
 | **游戏逻辑（Sim）** | **纯 Lua** `iso_engine/lib/lua/game/`（`config/entity/behaviors/weapons/abilities/world/battle`） | 确定性、headless、可回放；**数据+行为+世界API+事件解耦**（加兵种只改 `config.lua`，不动主循环）；`luajit` 直接跑，**同一份**喂 LÖVE 渲染 |
-| **运行时 / 渲染** | **LÖVE（开源 Lua 2D 引擎）** `game/love/` | LuaJIT + SDL/OpenGL；`love.graphics` GPU 渲染。**集成进本项目**（当运行时用），不是"把我们的东西搬过去" |
+| **运行时 / 渲染①** | **LÖVE（开源 Lua 2D 引擎）** `game/love/` | LuaJIT + SDL/OpenGL；`love.graphics` GPU 渲染。**集成进本项目**（当运行时用），不是"把我们的东西搬过去" |
+| **运行时 / 渲染②** | **Godot 4.7.2（源码编成 `libgodot.so`）** `game/godot/` | **LuaJIT FFI 直调引擎 C API**：dlsym `GodotInstance::start/iteration` + `ClassDB::get_method` + 自定义 Callable 挂 `draw`。**零 GDScript、零中间层**，嵌入循环固定 `dt=1/60` → 逐帧抓图可复现 |
 | **GUI 容器** | **Flutter**（`app/`） | **只做窗口/面板/工具**，**不再做游戏渲染**（按用户定） |
 | **动作来源（第一步）** | **SD1.5 + AnimateDiff 动画模型** | `dw_anim.sh` / `/opt/static_comfyui/anim.sh`：AnimateDiff + 逐帧 OpenPose ControlNet + 运动 LoRA → **动作正确但可能不清晰**的帧。动作只由它定 |
 | **高清姿势图（第二步）** | **Google 图像（Nano Banana / Gemini）** | `bin/img_nano.sh`（经 **apimart.ai**）：把低清帧拼成 4×4 接触表作为 `--ref`，**一次重绘整张精灵图** → 16 个姿势身份一致、高清 |
@@ -210,22 +214,25 @@ bin/align_head "$WORK/aligned1024" 1024 1024 512 990 "$WORK"/cells/f*.png
 - **Qwen-Image 2.1** 只用于改图 / 补帧 / 修细节，不负责定动作。
 - Wan 视频（gguf 5D）在本仓库跑不了：ggml `GGML_MAX_DIMS==4`。
 - 早期"自建骨骼/单图网格蒙皮"能做**受控**动作但形象一般（无 GUI 手调）；现以「动画模型 + Nano」为主。
-- 我们**自己的引擎仍负责"图表/矢量插画"**（iso.sh，`iso_engine`）；**游戏**交给 LÖVE。
+- 我们**自己的引擎仍负责"图表/矢量插画"**（iso.sh，`iso_engine`）；**游戏**交给 LÖVE 或 Godot。
 
 **数据流**
 ```
 人类：想法 + 意见
    │
-Agent（my-agent）写 Lua(Sim + 场景/素材)
-   ├─ luajit  →  headless 跑一局/断言/复现（流程测试，便宜）
-   └─ LÖVE     →  OpenGL 渲染 → 截图 → agent 看图 → 迭代
+Agent（my-agent）写 Lua(Sim + 场景/素材)，先选一个引擎演进
+   ├─ luajit   →  headless 跑一局/断言/复现（流程测试，便宜）
+   ├─ LÖVE     →  OpenGL 渲染 → 截图 → agent 看图 → 迭代
+   └─ Godot    →  libgodot.so + FFI → 固定步长抓帧 → agent 看图 → 迭代
         ↓
      游戏诞生（Flutter 只当 GUI 容器）
 ```
 
 **目录**
 - `game/love/` —— LÖVE 工程（`main.lua` + `assets/`）；`love ~/iso_flutter/game/love` 运行
-- `iso_engine/lib/lua/game/battle.lua` —— 纯 Lua Sim（共用）
+- `game/godot/` —— Godot 工程（纯 Lua：`godot.lua` 驱动层 + `main.lua` 本体）；`bin/godot.sh run` 运行
+- `iso_engine/lib/lua/game/battle.lua` —— 纯 Lua Sim（两版共用）
+- `docs/godot.md` —— Godot 侧依赖 / 源码编译 / FFI 集成 / 踩坑
 
 ---
 
@@ -234,7 +241,7 @@ Agent（my-agent）写 Lua(Sim + 场景/素材)
 - `docs/automation.md` —— my-agent 全自动化开发模式（闭环方法论）
 - `docs/TESTING.md` —— 测试规范
 - `docs/references/*.md` —— 画图的 craft/kit/motion 规范
-- 仓库根 `README.md` —— 引擎架构/原理/双引擎
+- 仓库根 `README.md` —— 引擎架构 / 原理 / 双引擎 / 运行时编译依赖
 
 ---
 

@@ -7,14 +7,25 @@
 
 > **我没有手写业务代码、没有手绘素材，只口述并验收了一个游戏。**
 
-这套系统由四层组成：
+这套系统由五层组成：
 
-- **Sim**：纯 Lua，确定性、headless、可回放；
-- **Render**：**LÖVE 跑游戏**（`game/love`、`game/tetris`）；**Flutter 只做等距图/工具窗口**，不做游戏渲染；
-- **Agent**：写 / 跑 / 看 / 改，截图 + 状态 JSON + 断言；
-- **Asset**：动画模型出正确动作 → Nano 按姿势表高清 → StaticPy atlas / GIF。
+- **Sim**：纯 Lua，确定性、headless、可回放，**引擎无关**（`iso_engine/lib/lua/game/`）；
+- **Render（双引擎，两套独立代码）**：
+  - **LÖVE** —— `game/love`、`game/tetris`，`love.graphics` 直接画；
+  - **Godot 4.7** —— `game/godot`，**纯 Lua + LuaJIT FFI 直调 `libgodot.so`**，无 GDScript、无中间层；
+- **Agent**：写 / 跑 / 看 / 改，截图 + 状态 JSON + 断言；**两个引擎都能无人值守驱动**（固定步长 → 逐帧抓图 → 可复现）；
+- **Asset**：动画模型出正确动作 → Nano 按姿势表高清 → StaticPy atlas / GIF；
+- **等距图工具**：Flutter + Dart/Lua 双引擎，只做产品图 / 动画导出，**不做游戏渲染**。
 
 一句话：**把“做游戏”变成“给方向 + 验收审美”。**
+
+### 为什么是两个引擎
+
+LÖVE 起步快，但碰到更复杂的渲染 / 音频 / 物理需求时能力天花板明显。于是把 Godot 也接进来，
+但**不做中间层、不做统一抽象**——同一款游戏在两个引擎上就是**两份独立实现**，各自演进；
+只有 Sim 这类本来就不依赖引擎的纯 Lua 逻辑才共享。
+
+> 细节：[`docs/godot.md`](docs/godot.md)（FFI 集成 / 源码编译 / 依赖安装）、[`docs/ai-game-system.md`](docs/ai-game-system.md)（agent 闭环）。
 
 ### 起点
 
@@ -30,11 +41,13 @@
 游戏 demo：
 
 ```bash
-love game/love        # 兵线对推
-love game/tetris      # 水晶方块
+love game/love            # 兵线对推（LÖVE）
+love game/tetris          # 水晶方块（LÖVE）
+bin/godot.sh run          # 兵线对推（Godot 4.7 版，纯 Lua + FFI）
 ```
 
-详见 [`docs/ai-game-system.md`](docs/ai-game-system.md)。
+同一款兵线对推有 **LÖVE 版与 Godot 版两份独立实现**，玩法同构、各写各的。
+详见 [`docs/ai-game-system.md`](docs/ai-game-system.md) / [`docs/godot.md`](docs/godot.md)。
 
 ## 证据（不是 PPT）
 
@@ -52,7 +65,8 @@ love game/tetris      # 水晶方块
 口述 / 意见
    → 结构化 brief
    → agent 计划
-   → 写 Lua/Dart + 出素材
+   → 选引擎（LÖVE 或 Godot，一次只在一套里演进）
+   → 写 Lua + 出素材
    → build / run / shot / state / replay
    → 评估（好玩 / 好看 / 崩溃）
    → 改
@@ -64,8 +78,10 @@ love game/tetris      # 水晶方块
 
 | 能力 | 状态 |
 |---|---|
-| 等距引擎 / 渲染 / 双引擎对拍 | ✅ |
+| 等距引擎 / 渲染 / Dart-Lua 对拍 | ✅ |
 | LÖVE 游戏 + 纯 Lua Sim | ✅ |
+| **Godot 4.7 纯 Lua FFI 运行时**（编译 / 嵌入 / 逐帧抓图） | ✅ |
+| Godot 版兵线对推（独立实现） | 🔨 进行中 |
 | 16 帧角色素材流水线 | ✅ |
 | 本地/远程一键出 GIF | ✅ |
 | headless 基础（step/state/replay） | ✅ 基础能力 |
@@ -76,15 +92,32 @@ love game/tetris      # 水晶方块
 ## 快速开始
 
 ```bash
-export PATH="$HOME/development/flutter/bin:$PATH"
-cd app && flutter build linux --release
+# ① LÖVE 版（零依赖：装个 love 就能跑）
 love game/love
 
-# 角色走路 GIF（本地后处理；Nano 始终本地）
+# ② Godot 版（需要先编译 libgodot.so + 准备宿主 luajit，见 docs/godot.md）
+bin/godot.sh run
+bin/godot.sh shot ~/iso_gen/x.png 120     # 无头跑 120 帧抓一张
+
+# ③ 等距图 / 动画出图（Flutter 只做这个）
+export PATH="$HOME/development/flutter/bin:$PATH"
+(cd app && flutter build linux --release) && bin/iso.sh render tmall-genie
+
+# ④ 角色走路 GIF（本地后处理；Nano 始终本地）
 ./make_walk.sh --local --name knight --prompt "cute chibi knight, ..."
 ```
 
-## 技术底座：Dart + Lua 双引擎
+Godot 侧一次性准备（编译详情见 [`docs/godot.md`](docs/godot.md)）：
+
+```bash
+sudo apt-get install -y build-essential pkg-config python3 python3-venv \
+  libx11-dev libxcursor-dev libxinerama-dev libxrandr-dev libxi-dev \
+  libgl1-mesa-dev libglu1-mesa-dev libwayland-dev \
+  libasound2-dev libpulse-dev libudev-dev libdbus-1-dev libfontconfig1-dev
+python3 -m venv ~/iso_gen/godot/.venv && ~/iso_gen/godot/.venv/bin/pip install scons
+```
+
+## 等距图引擎：Dart + Lua（两份等价实现）
 
 起点需求是天猫精灵等距图；同一张图有两份等价实现，输出逐像素一致：
 
@@ -98,16 +131,29 @@ love game/love
 
 ## 现在能玩
 
-| 游戏 | 位置 | 运行 |
+| 游戏 | LÖVE 版 | Godot 版 |
 |---|---|---|
-| **兵线对推**（俯视 3/4 · 布兵对推 · 大招/旋斩） | `game/love/` | `love game/love` |
-| **水晶方块**（俄罗斯方块 · 纯 Lua Sim · Android 可玩） | `game/tetris/` | `love game/tetris` |
+| **兵线对推**（俯视 3/4 · 布兵对推 · 大招/旋斩） | `game/love/` → `love game/love` | `game/godot/` → `bin/godot.sh run` |
+| **水晶方块**（俄罗斯方块 · 纯 Lua Sim · Android 可玩） | `game/tetris/` → `love game/tetris` | —（只做了 LÖVE 版） |
 
 ## 目录结构
 
 ```
 iso_flutter/                       # 独立仓（自包含）
-  bin/iso.sh                       # 入口 CLI：render / anim → PNG / GIF / MP4
+  bin/iso.sh                       # 等距图入口：render / anim → PNG / GIF / MP4
+  bin/godot.sh                     # Godot 版入口：run / shot / capture / gif
+  bin/dev.sh                       # 热重载：改 .lua 存盘即重启（love | godot | tetris）
+  bin/motion.sh                    # 动效自检：相邻帧 RMSE 运动曲线
+  game/love/                       # 兵线对推（LÖVE 版）
+  game/tetris/                     # 水晶方块（LÖVE 版）
+  game/godot/                      # 兵线对推（Godot 版，纯 Lua）
+    godot.lua                      #   FFI 驱动层：boot/run/capture/绘制原语/输入
+    main.lua                       #   游戏本体：Sim 装配 + 渲染 + juice + 输入 + AUTO 连拍
+    selftest.lua                   #   原语自检（矩形/线/圆/弧/菱形/贴图/中文）
+    run.sh                         #   启动器（设 LIBGODOT，无头自动套 xvfb-run）
+    project/                       #   最小 project.godot + main.tscn → 打成 luajit.pck
+    tools/mkpck.lua                #   造 pck（模板构建禁用 --path）
+  iso_engine/lib/lua/game/         # Sim（纯 Lua，引擎无关，两版共用）
   iso_engine/                      # 框架（Dart 包 name: iso_engine）
     lib/iso_kit.dart  iso_lathe.dart  iso_tube.dart   # 引擎（Dart，移植自 iso-kit/lathe/tube.mjs）
     lib/iso_render.dart                                # 渲染层：kit 线稿样式 → Canvas（Dart/Lua 图共用）
@@ -154,7 +200,8 @@ iso_flutter/                       # 独立仓（自包含）
             PNG / GIF / MP4   （bin/iso.sh → 可发微信）
 ```
 
-> 上图是**等距图**（Flutter/Impeller）的流水线。**游戏不走这条**：游戏 = 纯 Lua Sim → **LÖVE 渲染**（`game/love`、`game/tetris`），Flutter 不做游戏渲染。
+> 上图是**等距图**（Flutter/Impeller）的流水线。**游戏不走这条**：游戏 = 纯 Lua Sim → **LÖVE 或 Godot 渲染**
+> （`game/love`、`game/tetris`、`game/godot`），Flutter 不做游戏渲染。
 
 分层：**应用（`app`）⊥ 框架（`iso_engine`）⊥ 内容（图）**。引擎通用；**加图 = 加一个画图函数或一个 `.lua`**，不动引擎。
 
@@ -164,12 +211,126 @@ iso_flutter/                       # 独立仓（自包含）
 
 | | 技术 | 用途 |
 |---|---|---|
-| 渲染 | **Flutter + Impeller**（GPU） | 矢量→光栅；交互实时 + 离屏出图 |
+| 等距图渲染 | **Flutter + Impeller**（GPU） | 矢量→光栅；交互实时 + 离屏出图 |
 | 语言① | **Dart** | 引擎 / 渲染层 / FFI 桥 / 应用 |
 | 语言② | **Lua（LuaJIT）** | 引擎 / 图的脚本层（内嵌，可热改） |
-| 桥 | **`dart:ffi`** → `libluajit-5.1.so.2` | Dart 跑 Lua、取回路径串 / JSON |
+| 桥① | **`dart:ffi`** → `libluajit-5.1.so.2` | Dart 跑 Lua、取回路径串 / JSON |
+| 游戏引擎① | **LÖVE 11.5** | Lua + SDL/OpenGL；`love.graphics` 直接画 |
+| 游戏引擎② | **Godot 4.7.2**（源码编译成 `libgodot.so`） | 纯 Lua 通过 **LuaJIT FFI** 调 C API，嵌入自建循环 |
+| 桥② | **LuaJIT FFI**（`ffi.C` / `ffi.load`） | 无 GDScript、无 GDExtension、无中间层 |
+| 素材后处理 | **StaticPy ELF**（`/opt/StaticPy/*`、`bin/*.static.py`） | 切格 / 对齐 / atlas / GIF / 放大 |
 | 合成 | **ffmpeg** | 逐帧 PNG → GIF / MP4 |
 | 字体 | **仓耳今楷02**（子集 14KB，随包 assets） | 中文标注 |
+
+---
+
+## 游戏运行时：LÖVE 与 Godot（两条独立路线）
+
+两个引擎**各写一套代码**，共享的只有纯 Lua 的 Sim 与只吃 PNG 的工具（`bin/motion.sh`、录屏、GIF）。
+
+| | LÖVE 版 | Godot 版 |
+|---|---|---|
+| 入口 | `game/love/main.lua` | `game/godot/main.lua` |
+| 引擎 | `love`（11.5，发行版二进制） | `libgodot.linuxbsd.template_release.x86_64.so`（**自己编译**） |
+| 绑定方式 | 引擎原生 Lua API | **LuaJIT FFI** 直调引擎 C 接口（`ffi.load` + `ffi.C`） |
+| 脚本语言 | Lua | Lua（**零 GDScript**） |
+| 无人值守 | `AUTO=ult CAPTURE_DIR=… love game/love` | `AUTO=ult CAPTURE_DIR=… bin/dev.sh` / `bin/godot.sh capture` |
+| 可复现抓帧 | `CAPTURE_DIR` 时固定 `dt=1/60` | 同（`G.run(n,{dt=1/60})`） |
+
+### 为什么要自己编译 Godot
+
+官方发行版是可执行文件，**不导出嵌入用的 C 接口**。要让 LuaJIT FFI 直接把 Godot 当库用，
+必须编 `template_release` 的 **shared library**（`libgodot.so`），它导出
+`libgodot_create_godot_instance` / `libgodot_destroy_godot_instance` 两个入口。
+
+### ① 依赖安装（Ubuntu 24.04 实测）
+
+```bash
+sudo apt-get install -y \
+  build-essential pkg-config python3 python3-venv \
+  libx11-dev libxcursor-dev libxinerama-dev libxrandr-dev libxi-dev \
+  libgl1-mesa-dev libglu1-mesa-dev \
+  libwayland-dev \
+  libasound2-dev libpulse-dev \
+  libudev-dev libdbus-1-dev libfontconfig1-dev
+# freetype / harfbuzz / icu4c / libpng / zstd / brotli / webp / ogg-vorbis-theora
+# 默认走 Godot 自带 thirdparty（builtin_*=yes），无需装 -dev
+```
+
+`scons` 受 PEP-668 限制不能 `pip install` 到系统 → 建 venv：
+
+```bash
+python3 -m venv ~/iso_gen/godot/.venv
+~/iso_gen/godot/.venv/bin/pip install scons      # 实测 4.11.1
+```
+
+### ② 源码编译
+
+```bash
+cd ~/iso_gen/godot
+curl -LO https://github.com/godotengine/godot/releases/download/4.7.2-stable/godot-4.7.2-stable.tar.gz
+tar xf godot-4.7.2-stable.tar.gz && cd godot-4.7.2-stable
+~/iso_gen/godot/.venv/bin/scons \
+  platform=linuxbsd target=template_release arch=x86_64 \
+  library_type=shared_library -j6
+# 产物：bin/libgodot.linuxbsd.template_release.x86_64.so  （108 MB）
+# 实测 6 核 00:10:51，0 error
+```
+
+> 4.7 起 `library=yes` 已废弃，**必须用 `library_type=shared_library`**，否则拿到的是可执行文件而不是 `.so`。
+
+### ③ 宿主 luajit + pck（模板构建的硬约束）
+
+`template_release` 构建**禁用 `--path` / `--main-pack`**，只按「宿主可执行文件同目录的 `<名字>.pck`」
+找工程数据。所以宿主必须复制一份 luajit，并把打包好的 `luajit.pck` 放它旁边：
+
+```bash
+cp ~/.local/share/lite/third_party/luajit/src/luajit ~/iso_gen/godot/host/luajit  # 任意 luajit 均可
+luajit game/godot/tools/mkpck.lua ~/iso_gen/godot/host/luajit.pck game/godot/project \
+  project.godot main.tscn          # pck V3，未加密，504 B
+```
+
+pck 里缺 `project.godot`/`main.tscn`，或漏了 pck，引擎会弹**阻塞式 ALERT 框**（无人值守直接挂死）。
+`game/godot/run.sh` 会先校验 magic `GDPC` 与两个文件，缺了就自动重建。
+
+### ④ FFI 集成：Lua 侧怎么调引擎
+
+`game/godot/godot.lua` 是唯一的驱动层（~460 行），分四块：
+
+1. **实例生命周期** —— `ffi.load` 载 `.so` → `libgodot_create_godot_instance(argc, argv, init_cb)`
+   → 拿到 `GodotInstance*`；逐帧 `start()` 一次、之后 `iteration()` 推进。
+2. **方法调用** —— 具体类的方法用 **`ClassDB::get_method`** 取 MethodBind 再调
+   （**不要猜 hash**：`method_bind` 的兼容 hash 是 murmur3-32，Lua 侧 >2^53 丢精度必错）；
+   `GodotInstance::start/iteration` **没有 MethodBind**，改走 dlsym 导出的 mangled 符号
+   `_ZN13GodotInstance5startEv` / `_ZN13GodotInstance9iterationEv`。
+3. **绘制** —— Lua 侧用 `classdb_construct_object` 建 `Node2D`，`add_child` 到 `root`，
+   把 Lua 函数包成 **Callable** 挂到 `draw` 信号上，于是整屏美术就是一段 Lua 的 `draw()`。
+   原语：`rect/line/circle/arc/ellipse/diamond/quad/image/image_ex/text`。
+4. **可复现** —— `G.run(n, {dt=1/60, each=fn})` 固定步长推进，`each` 里可 `state()` /
+   `G.capture(path)`；`G.keep(o)` 用来保活字体/贴图这类 `RefCounted`（下一帧会被释放）。
+
+```lua
+package.path = 'game/godot/?.lua;iso_engine/lib/lua/game/?.lua;' .. package.path
+local G = require('godot')
+G.boot{ width = 1280, height = 720, title = 'iso' }
+G.on_draw(function() G.rect(0, 0, 1280, 720, '#101018') end)
+G.run(120, { dt = 1/60 })
+G.capture(os.getenv('HOME') .. '/iso_gen/x.png')   -- 路径不做 ~ 展开，给绝对路径
+G.shutdown()
+```
+
+### ⑤ 命令
+
+```bash
+bin/godot.sh run                         # 窗口跑
+bin/dev.sh game/godot                    # 热重载（改 .lua 存盘即重启）
+bin/godot.sh shot ~/iso_gen/x.png 120    # 跑 120 帧抓一张
+bin/godot.sh capture ~/iso_gen/cap ult   # AUTO=ult 无人值守连拍 + 运动自检
+bin/godot.sh gif ~/iso_gen/cap ~/iso_gen/cap.gif 20
+```
+
+踩过的坑（pck 查找、`iteration()` 返回 false=继续、RefCounted 保活、无头必须 `xvfb-run`）
+都写进 [`docs/godot.md`](docs/godot.md)。
 
 ---
 
@@ -197,7 +358,7 @@ iso_flutter/                       # 独立仓（自包含）
 
 ---
 
-## 双引擎：Dart 与 Lua（等价）
+## 等距图两份实现：Dart 与 Lua（逐字符一致）
 
 同一套几何有**两份实现**，接口同名：
 
@@ -222,10 +383,20 @@ iso_flutter/                       # 独立仓（自包含）
 
 ## 构建 / 运行
 
+**等距图（Flutter）**：
+
 ```bash
 export PATH="$HOME/development/flutter/bin:$PATH"
-cd app && flutter build linux --release
-./build/linux/x64/release/bundle/iso_app     # 交互窗口（左上 64×64 区域点一下切 dark/light）
+(cd app && flutter build linux --release)
+./app/build/linux/x64/release/bundle/iso_app   # 交互窗口（左上 64×64 点一下切 dark/light）
+```
+
+**游戏**（两个引擎各自独立，互不依赖）：
+
+```bash
+love game/love                    # LÖVE 版：无需构建
+bin/godot.sh run                  # Godot 版：需先编译 libgodot.so（见 docs/godot.md）
+bin/dev.sh game/love              # 热重载（game/godot 同）
 ```
 
 **入口 CLI**（出图/出动画）：
