@@ -57,6 +57,16 @@ if [ "$only" = all ] || [ "$only" = sim ]; then
   section "Sim 纯 Lua 用例（玩法正确性）"
   if luajit iso_engine/lib/lua/game/test_sim.lua; then ok; else bad "Sim 用例未通过"; fi
 
+  # 走线 + 战斗状态：数值全对、画布也对，只有逐帧轨迹才看得见的错（倒退/瞬移/卡死/非法状态）
+  # 除了要求真实轨迹合法，还要求**判定器自证**（人造坏轨迹必须被抓住），否则判定器被削弱成永真也照样绿
+  mout=$(luajit iso_engine/lib/lua/game/test_march.lua 2>&1); mrc=$?
+  if [ $mrc -eq 0 ] && echo "$mout" | grep -q "走线 + 战斗状态全部合法"; then
+    ok
+  else
+    bad "走线/战斗状态违反" "$(echo "$mout" | grep '✗' | head -3)"
+  fi
+  if echo "$mout" | grep -q "判定器自证通过"; then ok; else bad "走线判定器自证失败（判定器本身不可信）"; fi
+
   # CLI 冒烟：run.lua 的脚本/JSON/回放三个开关都得还能用
   out=$(luajit iso_engine/lib/lua/game/run.lua --script "goto:14,14" --json --replay 2>&1) || true
   if echo "$out" | grep -q '"won":true'; then ok; else bad "run.lua --script goto:14,14 没走到目标" "$(echo "$out" | head -2)"; fi
