@@ -1,6 +1,7 @@
--- poke.lua —— 「自己点」的实现：只 require lite 自带的 ffi.xdo（libxdo + libXtst）。
--- 由 bin/poke.sh 用 lite 自带的 lite-lua 拉起，故 package.path 已含 lite/lua。
-local Xdo = require("ffi.xdo")
+-- poke.lua —— 「自己点」：libxdo.so.3 + libXtst（本仓 vendored 的 xdo.lua，FFI 直调）。
+-- 由 bin/poke.sh 用 luajit 拉起；本仓独立发展，不依赖 lite 的安装路径。
+package.path = (arg[0]:match("^(.*)/[^/]+$") or ".") .. "/?.lua;" .. package.path
+local Xdo = require("xdo")
 
 local cmd = (arg[1] or "list"):lower()
 local x = Xdo.new()
