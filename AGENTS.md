@@ -114,17 +114,26 @@ bin/godot.sh gif ~/iso_gen/cap ~/iso_gen/cap.gif 20
 # ① 跑（游戏窗口；或 ISO_EXPORT=<图名> 走离屏出图，无需窗口）
 DISPLAY=:0 ISO_GAME=1 ~/iso_flutter/app/build/linux/x64/release/bundle/iso_app &
 
-# ② 定位窗口（Flutter 窗口 WM_CLASS = com.example.iso_demo）
-WID=$(wmctrl -lx | awk '/iso_demo/{print $1; exit}')   # 或 xdotool search --name iso
+# ② 看：bin/look.sh = 定位 → 激活 → 截图（lite 自带 liblite_capture + libxdo，无子进程）
+bin/look.sh --class iso_demo --width 1280        # 按 WM_CLASS（Flutter= com.example.iso_demo）
+bin/look.sh --name "iso battle"                  # 按标题；--active / --full 也支持
+bin/poke.sh list                                 # 窗口一览：id/name/class/pid/可见/层序/活动
 
-# ③ 激活 + 截图（抓不到时抓 root 再裁）
-xdotool windowactivate "$WID"; xdotool windowraise "$WID"; sleep 1
-import -window "$WID" ~/iso_gen/shot.png || { eval "$(xdotool getwindowgeometry --shell "$WID")"; \
-  import -window root -crop ${WIDTH}x${HEIGHT}+${X}+${Y} +repage ~/iso_gen/shot.png; }
+# ③ 点：bin/poke.sh = 判遮挡 → 激活 → 点击 / 按键 / 输入（同样只用 lite 自带 ffi.xdo）
+bin/poke.sh info  love-11.5                      # 几何 + is_top + covered 比例
+bin/poke.sh click love-11.5 300 500              # 窗口内相对坐标左键
+bin/poke.sh key   love-11.5 space                # 键名同 xdo：space / r / Escape / ctrl+v
+bin/poke.sh type  love-11.5 "hello"
 
-# ④ 看：直接用 Read 打开 ~/iso_gen/shot.png（agent 能看图）
-# ⑤ 调：改代码/图 → cd app && flutter build linux --release → 回 ① 再截
+# ④ 看：LOOK_COPY=_look.png bin/look.sh ... → 再 Read _look.png（read 只能读工作区内）
+# ⑤ 调：改代码 → 回 ① 再截
 ```
+
+> **禁止再自己写截图/点击**：不 `import`、不 `xdotool`、不 `wmctrl`。
+> 一律 `bin/look.sh`（看）+ `bin/poke.sh`（点），底层是 lite 自带的
+> `lua/ffi/x11.lua`（libX11 + `liblite_capture.so`）与 `lua/ffi/xdo.lua`（libxdo.so.3 + libXtst）：
+> 先按 class/pid/name **唯一定位**、查 `covered_ratio/is_top` **判遮挡**、自己发
+> `_NET_ACTIVE_WINDOW` **激活**，全程零 fork。只有自带库真缺能力时才 FFI 补。
 
 **要点**
 - HUD 里有 **fps**（评估渲染开销）；`P` 暂停 NPC、`WASD` 走、`空格` pick、`R` 重开。
