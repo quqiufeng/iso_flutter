@@ -79,3 +79,58 @@ export PATH="$HOME/development/flutter/bin:$PATH"
 
 ## 7. 推荐回归顺序
 1. `E1` 对拍 → 2. `S1/S2` Sim 确定性 → 3. `R1/R2` 游戏能跑 → 4. `A1–A6` 动画管线 → 5. 记录结果。
+
+---
+
+## 8. 一键门禁：`bin/test.sh`（改完必跑）
+
+```bash
+bin/test.sh            # 全量：Sim 用例 + 双引擎抓图 + 动效 + 状态 + golden（约 24s）
+bin/test.sh sim        # 只跑纯 Lua 玩法用例（秒级，改 Sim 先跑这个）
+bin/test.sh love       # 只跑 LÖVE 版抓图链路
+bin/test.sh godot      # 只跑 Godot 版抓图链路
+bin/test.sh --update   # 重建 golden 基线（**只在确认画面改动是想要的时候用**）
+```
+
+四层，缺一层就有一类 bug 抓不到：
+
+| 层 | 判什么 | 抓得住的 bug |
+|---|---|---|
+| **Sim 用例** `test_sim.lua`（40 断言） | 走位/拾取/胜负/回放确定性 | 玩法逻辑错（选错目标、算错坐标、回放不重现） |
+| **动效** `bin/motion.sh` RMSE | 相邻帧平均变化、峰值、近静止帧数 | 没动、动得太弱、卡死 |
+| **状态不变式** `test_state.lua`（21 条） | `units`/`props`/`wave`/`score` 等取值合法 | 数值跑飞（NaN、负血、越界） |
+| **golden 像素** `test/golden/`（6 PNG） | 关键帧 RMSE ≈ 0 | 画面真的变了但数值对（配色漂移、少画一层） |
+
+产物落在 `~/iso_gen/test/{love,godot}/`（禁 `/tmp`），退出码 0/1 可直接进 CI。
+
+### 门禁本身验过是"会红"的（不是摆设）
+
+故意注入 bug → 看是否被抓 → 还原，四种都验过：
+
+| 注入 | 结果 |
+|---|---|
+| `pick` 永远选第一个（语义错、语法对） | Sim 用例 39 通过 / **1 失败**（"位置变了 pick 结果也变"） |
+| 抓图时只画底色（帧数/状态都正常） | **7 项失败**：帧内容全同 + 平均变化 0.0000 + golden RMSE 0.08~0.24 |
+| 场外地面偏蓝（数值/动效完全不变） | golden **3 帧全红**（RMSE 0.004~0.015 > 阈值 0.002） |
+| 抓图时直接 `return` 不渲染 | 超时 124 + 0/40 帧，整链路红 |
+
+**教训**：只改纯 Lua 逻辑时 `bin/test.sh sim` 秒级就能给出信号；动画面/配色则必须靠 golden，数值断言一点都抓不到。
+
+> **注意：`--update` 会把"当前画面"当成正确画面存下来，包括坏画面。**
+> 曾经发生过一次：`bin/test.sh` 起 Godot 时没给 `ISO_ROOT`（Godot 启动会切 cwd），
+> 贴图全 `nil` → 单位一个都画不出来，但坐标/血量全对 → 门禁 23 项**全绿**，
+> 还把空棋盘存成了 golden。所以：
+> - 改渲染后 `--update` 之前**必须先亲眼看一眼**新基线（`read test/golden/*.png`，读不了就 `cp` 进仓库再读）；
+> - 资源加载有独立探针：状态 JSON 的 `sprites`/`nbframes`，`sprites=0` 直接红（不看画面也能抓"静默不画"）。
+
+### 逐帧状态：`STATE_EACH=1`
+
+末帧 dump 回答不了"第 29 帧画面对不对"，而画面断言必须按帧对齐：
+
+```bash
+AUTO=ult CAPTURE_DIR=$HOME/iso_gen/x CAPTURE_FRAMES=40 \
+  STATE_EACH=1 STATE_DUMP=$HOME/iso_gen/x/final.json bin/godot.sh run
+# → final_000.json … final_039.json，与 ult_NNN.png 一一对应
+```
+
+有了它才能问"这一帧该有几个单位/在不在屏内/有没有压 HUD"——用纯 JSON 就能判，不必读图。

@@ -7,6 +7,7 @@ local root = love.filesystem.getSource():gsub("/game/love$", "")
 package.path = root .. "/iso_engine/lib/lua/game/?.lua;" .. root .. "/iso_engine/lib/lua/?.lua;" .. package.path
 
 local battle = require("battle")
+local sim = require("sim")
 local rig = require("rig")
 local skin = require("skin")
 
@@ -38,24 +39,50 @@ end
 -- CAPTURE_DIR 启用后：动画/技能触发时自动连拍 N 帧到该目录（省去手动掐时间）；
 -- CAPTURE_FRAMES 帧数（默认 40）；AUTO=ult|whirl 自动布兵并触发该技能（无人值守抓图）。
 local CAP_DIR = os.getenv("CAPTURE_DIR")
+
+-- 虚拟时钟：抓图模式下动画相位必须来自"帧数"而不是墙钟，
+-- 否则同一套输入每次抓到的姿势都不一样（golden 比对永远假红）。
+local VCLOCK = 0
+local function now() return CAP_DIR and VCLOCK or love.timer.getTime() end
 local CAP_FRAMES = tonumber(os.getenv("CAPTURE_FRAMES") or "40")
 local AUTO = os.getenv("AUTO")
 local autoT = AUTO and 1.2 or nil               -- AUTO 模式：此时刻自动布兵并触发技能
-local capLeft, capName, capStarted = 0, "cap", false
+local STATE_EACH = os.getenv("STATE_EACH")      -- STATE_EACH=1 → 每个抓图帧另存一份 _NNN.json
+local snapshot                                  -- 前置声明：由下方 stateTable 赋值
+local capLeft, capName, capStarted, capArmed = 0, "cap", false, false
+local capPending, capDone = 0, false            -- 未落盘的截图数 / 已收工
 local function capBegin(name)
   if not CAP_DIR then return end
   capName, capLeft = name or "cap", CAP_FRAMES
+  capArmed = true                               -- 只有真正开始连拍过才允许自动退出
   if not capStarted then os.execute("mkdir -p '" .. CAP_DIR .. "'"); capStarted = true end
 end
 local function capFrame()
   if capLeft <= 0 or not CAP_DIR then return end
   local n = CAP_FRAMES - capLeft
   capLeft = capLeft - 1
+  capPending = capPending + 1
+  -- 状态在这一帧就取好：captureScreenshot 的回调是异步的，到回调里再读 game 已经晚了一帧
+  local json = (STATE_EACH and snapshot) and snapshot(now()) or nil
   love.graphics.captureScreenshot(function(img)
     local fd = img:encode("png")
     local f = io.open(CAP_DIR .. "/" .. capName .. string.format("_%03d.png", n), "wb")
     if f then f:write(fd:getString()); f:close() end
+    if json then
+      local j = io.open(CAP_DIR .. "/" .. capName .. string.format("_%03d.json", n), "w")
+      if j then j:write(json); j:close() end
+    end
+    capPending = capPending - 1
   end)
+end
+-- 连拍收工即退出：没有这个，AUTO 抓图要外部 timeout 兜底，
+-- 而"跑完了"和"卡死了"退出码相同（都是 124），自动化里分不清成败。
+local function capTick()
+  if capDone or not capArmed then return end
+  if capLeft <= 0 and capPending == 0 then
+    capDone = true
+    love.event.quit(0)
+  end
 end
 
 -- Nano Banana 关键帧动画（game/love/assets/nb/<name>_<anim>_<i>.png）
@@ -125,7 +152,7 @@ local function drawRigUnit(u, x, y)
   local R = RIGUNITS[u]
   if not R then R = rig.new(RIGDEF); RIGUNITS[u] = R; u.phase = (u.x * 0.7 + u.lane * 1.3) end
   local clip = u.moving and "walk" or "idle"
-  R:setClip(clip, { time = (love.timer.getTime() + u.phase) % RIGDEF.clips[clip].duration })
+  R:setClip(clip, { time = (now() + u.phase) % RIGDEF.clips[clip].duration })
   R:draw(x, y, 2.0 * cam.s / 1808, u.side == "right")
 end
 
@@ -192,7 +219,7 @@ local function drawSkinUnit(u, x, y)
     u.phase = (u.x * 0.7 + u.lane * 1.3)
   end
   local clip = u.moving and "walk" or "idle"
-  S:setClip(clip, { time = (love.timer.getTime() + u.phase) % SKINDEF.clips[clip].duration })
+  S:setClip(clip, { time = (now() + u.phase) % SKINDEF.clips[clip].duration })
   S:deform()
   local sc = 2.0 * cam.s / SKIN_H
   S:draw(x - SKIN_HPX * sc, y - SKIN_HPY * sc, sc, u.side == "right")
@@ -200,6 +227,11 @@ end
 
 -- 等距投影（地面 x,y → 屏幕相对）
 local FY = 0.78  -- 竖向压扁（俯视 3/4）
+
+-- 构图常量：HUD 占顶部一条带；角色贴图从脚底 y 往上长 SPR_ROWS*cam.s。
+-- 必须与 drawRig / drawNBUnit 用的一致，否则最上排角色会被 HUD 裁掉（曾经裁了）。
+local HUD_H = 52      -- 两行文字 y=10/32，字号 16 → 下沿 48，留 4px
+local SPR_ROWS = 1.55 -- 角色贴图最高的一种（drawRig 用 1.55）
 local function iso(x, y) return x, y * FY end
 
 cam = { ox = 0, oy = 0, s = 40 }
@@ -238,12 +270,17 @@ local function loadSprites()
 end
 local QUAD = {}
 
+-- 取景：把"HUD 以下的可用带"当画布，棋盘 + 角色整体在里面居中。
+-- 原来是 h*0.98/(rows*FY) + 整屏居中，完全没给角色留高度：
+-- 第 0 排脚底 y=48.6，贴图顶 = 48.6 - 1.55*s = -126 → 整块跑到屏幕外。
 local function fit()
   local w, h = love.graphics.getDimensions()
   local cols, rows = game.cols, game.rows
-  cam.s = math.min(w * 0.88 / cols, h * 0.98 / (rows * FY))  -- 战场铺满屏幕（留边给两塔）
+  local avail = h - HUD_H
+  local totalRows = rows * FY + SPR_ROWS
+  cam.s = math.min(w * 0.88 / cols, avail / totalRows)
   cam.ox = w / 2 - cols / 2 * cam.s
-  cam.oy = h / 2 - rows * FY / 2 * cam.s
+  cam.oy = HUD_H + SPR_ROWS * cam.s + (avail - totalRows * cam.s) / 2
 end
 
 local sel = "sword"
@@ -407,7 +444,7 @@ local function drawNBUnit(u, x, y, name)
     local list = (u.moving and A.walk) or A.idle or A.walk
     if not list or #list == 0 then return false end
     local fps = u.moving and 10 or 8
-    local fi = math.floor(love.timer.getTime() * fps + u.x * 1.3 + u.lane * 0.7) % #list + 1
+    local fi = math.floor(now() * fps + u.x * 1.3 + u.lane * 0.7) % #list + 1
     img = list[fi]
   end
   if not img then return false end
@@ -445,6 +482,9 @@ local function fireWhirl()
 end
 
 function love.load()
+  -- 抓图模式固定随机种子：特效层用了 love.math.random（碎屑/火花），
+  -- 不播种的话同一套输入每次出来的粒子都不一样 → golden 图比对必然假红。
+  if CAP_DIR then love.math.setRandomSeed(20241203) end
   love.graphics.setBackgroundColor(0.94, 0.94, 0.92)
   -- 中文字体（仓耳今楷）
   local fp = os.getenv("HOME") .. "/.local/share/fonts/TsangerJinKai/TsangerJinKai02-W05.ttf"
@@ -467,7 +507,41 @@ function love.load()
   fit()
 end
 
+-- ===== 状态内省（STATE_DUMP=路径 → 落一份渲染侧状态 JSON）=====
+-- 与 Godot 版各自实现（两套代码不共享抽象）；字段对齐，测试才能同一套断言跑两边。
+local STATE_DUMP = os.getenv("STATE_DUMP")
+local function stateTable(frame)
+  local units = {}
+  for i, u in ipairs(game.units) do
+    local px, py = sx(u.x, u.lane)          -- 屏幕坐标：画面对不对，先看投影对不对
+    units[i] = { x = u.x, lane = u.lane, side = u.side, kind = u.kind,
+                 hp = u.hp, max = u.max, sx = px, sy = py }
+  end
+  return {
+    engine = "love", frame = frame,
+    cam = { ox = cam.ox, oy = cam.oy, s = cam.s },
+    board = { rows = game.rows, cols = game.cols },
+    resource = game.resource, wave = game.wave,
+    over = game.over, winner = game.winner,
+    bases = { left = game.bases.left.hp, right = game.bases.right.hp },
+    units = units, nparts = #PARTS, npops = #POPS,
+    geom = { hudH = HUD_H, sprRows = SPR_ROWS,
+             canvas = { w = select(1, love.graphics.getDimensions()),
+                        h = select(2, love.graphics.getDimensions()) } },
+    -- 资源计数：贴图没加载时单位会"静默消失"而数值全对，所以把它变成可断言的量
+    sprites = (function() local n = 0 for _ in pairs(SPR or {}) do n = n + 1 end return n end)(),
+    nbframes = 0,  -- LÖVE 版走 SPR 精灵图集，无独立 NB 帧序列
+  }
+end
+snapshot = function(frame) return sim.encode(stateTable(frame)) end
+local function dumpState(frame)
+  if not STATE_DUMP then return end
+  local f = io.open(STATE_DUMP, "w")
+  if f then f:write(sim.encode(stateTable(frame))); f:close() end
+end
+
 function love.update(d)
+  if CAP_DIR then d = 1 / 60; VCLOCK = VCLOCK + d end   -- 固定步长（可复现抓帧）
   if game.over then return end
   -- AUTO 无人值守抓图：到点自动布兵并触发技能
   if autoT then
@@ -526,10 +600,10 @@ end
 
 local function drawRig(u, x, y)
   local dir = (u.side == "right") and -1 or 1
-  local H = 1.55 * cam.s
+  local H = SPR_ROWS * cam.s                     -- 与 fit() 共用常量
   local flip = dir < 0
   local moving = u.moving
-  local t = love.timer.getTime()
+  local t = now()
   local ph = t * 9 + u.x * 1.2
   local sw = moving and math.sin(ph) * 0.5 or 0
   local b = moving and math.abs(math.sin(ph)) * 0.03 or 0     -- 躯干起伏
@@ -552,7 +626,7 @@ end
 
 local function drawUnit(u)
   local x, y = sx(u.x, u.lane)
-  local t = love.timer.getTime()
+  local t = now()
   -- Nano Banana 关键帧（最高优先级）
   local nbn = NBMAP[u.type]
   if nbn and drawNBUnit(u, x, y, nbn) then
@@ -760,4 +834,6 @@ function love.draw()
   end
   love.graphics.setColor(1, 1, 1)
   capFrame()                                   -- 截图钩子：连拍中
+  dumpState(now())              -- 渲染侧状态（数值断言用）
+  capTick()                                    -- 连拍收满 → 正常退出（退出码 0）
 end

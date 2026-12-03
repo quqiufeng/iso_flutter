@@ -10,11 +10,17 @@ package.path = "game/godot/?.lua;iso_engine/lib/lua/game/?.lua;iso_engine/lib/lu
 local G = require("godot")
 local battle = require("battle")
 local C = require("config")
+local sim = require("sim")          -- 顶部载入：Godot 启动后会切 cwd，运行时再 require 会找不到
 
 local ROOT = os.getenv("ISO_ROOT") or "."
 local W = tonumber(os.getenv("ISO_W") or "1280")
 local H = tonumber(os.getenv("ISO_H") or "800")
 local FY = 0.78                                  -- 竖向压扁（俯视 3/4）
+
+-- 构图常量：HUD 占顶部一条带，角色贴图从脚底 y 往上长 SPR_ROWS*cam.s。
+-- 这两个数必须和 drawUnit 一致，否则最上排角色会被 HUD 裁掉（曾经就裁了）。
+local HUD_H = 52                                 -- 两行文字 10..48，留 4px 余量
+local SPR_ROWS = 1.5                             -- 角色贴图高 = SPR_ROWS * cam.s
 
 local CAP_DIR = os.getenv("CAPTURE_DIR")
 local CAP_FRAMES = tonumber(os.getenv("CAPTURE_FRAMES") or "40")
@@ -59,12 +65,18 @@ NB.idle = NB.walk
 local game                                     -- 先声明：fit() 要用
 local cam = { ox = 0, oy = 0, s = 40 }
 local function sx(x, y) return cam.ox + x * cam.s, cam.oy + y * FY * cam.s end
+-- 取景：把"HUD 以下的可用带"当成画布，棋盘 + 角色整体在里面居中。
+-- 原公式按 (rows + 1.3) * FY 折算角色高度，与 drawUnit 实际用的 1.5*cam.s 不符，
+-- 结果最上排角色顶到 y=22（HUD 下沿 52）被白条裁掉半个头。
+-- 现在直接按真实几何定：总高 = rows*FY + SPR_ROWS（都以 cam.s 为单位）。
 local function fit()
   local cols, rows = game.cols, game.rows
-  -- 垂直留出 1.3 行给角色（否则最上排会被裁到屏幕外）
-  cam.s = math.min(W * 0.86 / cols, H * 0.92 / ((rows + 1.3) * FY))
+  local avail = H - HUD_H
+  local totalRows = rows * FY + SPR_ROWS
+  cam.s = math.min(W * 0.86 / cols, avail / totalRows)
   cam.ox = W / 2 - cols / 2 * cam.s
-  cam.oy = H / 2 - rows * FY / 2 * cam.s + 1.15 * cam.s * FY
+  -- 角色向上突出 SPR_ROWS 行：脚底基准线要让最上排贴图顶恰好落在 HUD_H 之下
+  cam.oy = HUD_H + SPR_ROWS * cam.s + (avail - totalRows * cam.s) / 2
 end
 
 -- ===== 确定性伪随机（只给特效层，不碰 Sim）=====
@@ -106,6 +118,47 @@ local function capBegin(name)
   if not CAP_DIR then return end
   if not capDirMade then os.execute("mkdir -p '" .. CAP_DIR .. "'"); capDirMade = true end
   capName, capLeft = name or "cap", CAP_FRAMES
+end
+
+-- ===== 状态内省（STATE_DUMP=路径 → 落一份渲染侧状态 JSON）=====
+-- 为什么：看图只能判断"像不像"，判断不了"相机偏了/角色少了一个/粒子泄漏"。
+-- 有了它，测试可以对**数值**断言（cam.s、units、parts），失败能直接说是哪一项。
+local STATE_DUMP = os.getenv("STATE_DUMP")
+local function stateTable(frame)
+  local units = {}
+  for i, u in ipairs(game.units) do
+    local px, py = sx(u.x, u.lane)          -- 顺带把屏幕坐标算出来：画面对不对，先看投影对不对
+    units[i] = { x = u.x, lane = u.lane, side = u.side, kind = u.kind,
+                 hp = u.hp, max = u.max, sx = px, sy = py }
+  end
+  return {
+    engine = "godot", frame = frame,
+    cam = { ox = cam.ox, oy = cam.oy, s = cam.s },
+    board = { rows = game.rows, cols = game.cols },
+    resource = game.resource, wave = game.wave,
+    over = game.over, winner = game.winner,
+    bases = { left = game.bases.left.hp, right = game.bases.right.hp },
+    units = units, nparts = #PARTS, npops = #POPS,
+    geom = { hudH = HUD_H, sprRows = SPR_ROWS, canvas = { w = W, h = H } },
+    -- 资源计数：贴图/动画帧一个都没加载时，单位会"静默消失"而数值全对
+    -- （ISO_ROOT 没设、cwd 被引擎切走就是这么炸的），所以把它变成可断言的量
+    sprites = (function() local n = 0 for _ in pairs(SPR) do n = n + 1 end return n end)(),
+    nbframes = (function() local n = 0 for _, a in ipairs({ "walk", "attack", "whirl", "ult" }) do
+      if NB[a] then n = n + #NB[a] end end return n end)(),
+  }
+end
+local STATE_EACH = os.getenv("STATE_EACH")   -- STATE_EACH=1 → 每个抓图帧另存一份 _NNN.json
+local function dumpState(frame)
+  if not STATE_DUMP then return end
+  local f = io.open(STATE_DUMP, "w")
+  if f then f:write(sim.encode(stateTable(frame))); f:close() end
+end
+-- 逐帧状态：末帧 dump 答不了"第 29 帧画面对不对"，而画面断言恰恰要按帧对齐
+local function dumpStateAt(frame, idx)
+  if not (STATE_EACH and STATE_DUMP) then return end
+  local base = STATE_DUMP:gsub("%.json$", "")        -- 追加序号要替换扩展名，不是接在后面
+  local f = io.open(string.format("%s_%03d.json", base, idx), "w")
+  if f then f:write(sim.encode(stateTable(frame))); f:close() end
 end
 
 -- ===== 技能 =====
@@ -224,7 +277,7 @@ local function animLen(list) return list and #list or 0 end
 
 local function drawUnit(u)
   local x, y = sx(u.x, u.lane)
-  local h = 1.5 * cam.s
+  local h = SPR_ROWS * cam.s                      -- 与 fit() 共用常量，别再写字面量
   local right = u.side == "right"
   local col = right and { 1, 0.74, 0.72, 1 } or { 1, 1, 1, 1 }
   if u._flash then col = { 1, 0.5, 0.5, 1 } end
@@ -413,12 +466,15 @@ G.on_draw(function() draw() end)
 reset()
 
 local function each(i)
+  local n
   if capLeft > 0 then
-    local n = CAP_FRAMES - capLeft
+    n = CAP_FRAMES - capLeft
     capLeft = capLeft - 1
     G.capture(CAP_DIR .. "/" .. capName .. string.format("_%03d.png", n))
   end
   if OUT and i == FRAMES then G.capture(OUT) end
+  dumpState(i)
+  if n then dumpStateAt(i, n) end
 end
 
 local nf = FRAMES > 0 and FRAMES or 100000000

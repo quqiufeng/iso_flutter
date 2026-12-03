@@ -159,6 +159,7 @@ bin/poke.sh type  love-11.5 "hello"
 | `AUTO=1 CAPTURE_DIR=DIR love game/tetris` | AI 自动玩，**消行时连拍** |
 | 游戏内 `F2` | 手动开始连拍 |
 | `bin/motion.sh <帧目录> [glob]` | **动效自检**：相邻帧 RMSE 运动曲线（峰值帧/近似静止/强度）|
+| `bin/test.sh [sim\|love\|godot\|--update]` | **一键门禁**：Sim 用例 40 + 双引擎抓图/动效/状态不变式 21 + golden 像素，**改完必跑**（~24s，退出码 0/1）；详见 `docs/TESTING.md` §8 |
 | `ffmpeg -f x11grab -video_size WxH -framerate 30 -i :0.0+X,Y -t 秒 …` | 录窗口（`xdotool getwindowgeometry --shell $WID` 取 X/Y/W/H）|
 
 ```bash
