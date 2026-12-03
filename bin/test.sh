@@ -16,6 +16,8 @@
 #   3) 动效阈值   —— 真的在动、峰值在哪（拦"画面静止但没报错"）
 #   4) 状态不变式 —— 相机/单位/HP 的关系成立（拦"看着像但数值错了"）
 #   5) golden 图  —— 逐字节级回归（拦"数值对但画错了"）
+#   6) API 存在性 —— 源码里每个 Class.method 都在引擎里（拦"改名/删除"，不必等走到那段代码）
+#   7) 日志零脚本错误 —— 拦"跑到了、抛了、又被吞掉"（退出码照样 0 的那种）
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -72,6 +74,19 @@ if [ "$only" = all ] || [ "$only" = sim ]; then
   if echo "$out" | grep -q '"won":true'; then ok; else bad "run.lua --script goto:14,14 没走到目标" "$(echo "$out" | head -2)"; fi
   if echo "$out" | grep -qiE 'replay|一致|mismatch'; then ok; else bad "run.lua --replay 无输出"; fi
 fi
+
+# ------------------------------------------------------------------ 日志门禁
+# 退出码和画面都正常、但脚本里抛了异常被吞掉的错，只有日志能看见。
+# 引擎自带噪声要排掉（否则永远红）：exit 时的 RID 泄漏、XIM 未就绪、
+# "Could not load global script cache"、Vulkan/显卡探测提示。
+log_gate() {
+  local engine=$1 log=$2
+  local pat='SCRIPT ERROR|Lua Error|attempt to (call|index|perform|compare) a nil value|stack traceback|Invalid call|Parse Error|Method not found|no method named|bad argument #'
+  local n hits
+  hits=$(grep -nE "$pat" "$log" 2>/dev/null | grep -viE 'leaked at exit|RID allocations|script cache')
+  if [ -z "$hits" ]; then n=0; else n=$(printf '%s\n' "$hits" | wc -l); fi
+  chk "$engine 日志无脚本错误 ($n)" "$([ "$n" -eq 0 ] && echo 1 || echo 0)" "$(printf '%s\n' "$hits" | head -2)"
+}
 
 # ------------------------------------------------------------------ 抓图门禁（两个引擎共用同一套判定）
 # 参数：引擎名 帧目录 glob 期望帧数 最小平均变化 最小峰值 最大近似静止帧
@@ -144,6 +159,7 @@ run_love() {
   # 退出码 0 = 连拍收满自动退出；124 = 卡住；1 = 报错
   chk "love 进程正常退出（rc=$rc，$((SECONDS - t0))s）" "$([ "$rc" -eq 0 ] && echo 1 || echo 0)" \
     "$([ "$rc" -eq 124 ] && echo '超时=卡死在连拍里' || tail -3 "$WORK/love.log")"
+  log_gate love "$WORK/love.log"
   capture_gate love "$dir" 'ult_*.png' "$FRAMES" 0.02 0.06 6
 }
 
@@ -157,6 +173,15 @@ run_godot() {
   fi
   local dir="$WORK/godot"
   rm -rf "$dir"; mkdir -p "$dir"
+  local LJ="${GODOT_LJ:-$HOME/iso_gen/godot/host/luajit}"
+  # API 存在性门禁：静态扫源码的 Class.method + ClassDB 查存在 + 输入/绘制原语实调。
+  # 抓图只走"无头连拍"这一条路径，没走到的分支里写错 API 照样全绿
+  # —— Input.get_mouse_position（4.x 已删）就是这么混进来过的，真点一下鼠标才崩。
+  local AOUT arc
+  AOUT=$(timeout 120 env ISO_ROOT="$PWD" LIBGODOT="$lib" xvfb-run -a "$LJ" game/godot/apicheck.lua 2>&1); arc=$?
+  chk "godot API 存在性 + 原语实调" "$([ "$arc" -eq 0 ] && echo 1 || echo 0)" \
+    "$( [ "$arc" -eq 124 ] && echo '超时（多半是 pck 缺失/引擎起不来）' || echo "$AOUT" | grep '✗' | head -3 )"
+
   local rc t0
   t0=$SECONDS
   # ISO_ROOT 必给：Godot 启动会切 cwd，不给就找不到 app/assets/**.png，
@@ -167,6 +192,7 @@ run_godot() {
   rc=$?
   chk "godot 进程正常退出（rc=$rc，$((SECONDS - t0))s）" "$([ "$rc" -eq 0 ] && echo 1 || echo 0)" \
     "$([ "$rc" -eq 124 ] && echo '超时' || grep -m2 'ERROR\|主循环' "$WORK/godot.log" | tail -2)"
+  log_gate godot "$WORK/godot.log"
   capture_gate godot "$dir" 'ult_*.png' "$FRAMES" 0.005 0.05 25
 }
 

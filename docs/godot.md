@@ -14,6 +14,7 @@ Godot 这套的玩法逻辑、渲染、输入、抓帧**全是 Lua**，通过 Lu
 | `game/godot/godot.lua` | 驱动层（472 行）：`boot/run/capture/shutdown` + 绘制原语 + 输入 + 保活 |
 | `game/godot/main.lua` | 游戏本体：Sim 装配 + 渲染 + juice + 输入 + AUTO 连拍 |
 | `game/godot/selftest.lua` | 原语自检（矩形/线/圆/弧/菱形/贴图/中文） |
+| `game/godot/apicheck.lua` | **API 门禁**：扫源码里的 `Class.method` → 问 `ClassDB` 存在性 → 输入/绘制原语实调（抓「没走到的分支里写错 API」） |
 | `game/godot/run.sh` | 启动器（设 `LIBGODOT`；无头模式自动走 `xvfb-run` + 校验 pck） |
 | `game/godot/project/` | 最小 `project.godot` + `main.tscn`（打成 `luajit.pck` 放宿主旁） |
 | `game/godot/tools/mkpck.lua` | 造 pck（模板构建禁用 `--path`，只能靠宿主进程名找 pck） |

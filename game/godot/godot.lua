@@ -168,6 +168,12 @@ function G.sn(s)
   return b
 end
 
+-- ── API 存在性探针 ─────────────────────────────────────────
+-- 直接问 ClassDB::get_method（不 bind、不抛错）。门禁用它把「代码里写的
+-- 每个 Class.method 在引擎里是否还在」核一遍：光靠跑冒烟抓不到没走到的分支
+-- —— Input.get_mouse_position 就是这么在门禁全绿的情况下溜进去的。
+function G.has_method(cls, method) return G.get_method(G.sn(cls), G.sn(method)) ~= nil end
+
 -- ── 启动 ───────────────────────────────────────────────────
 function G.boot(opts)
   opts = opts or {}

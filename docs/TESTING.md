@@ -85,14 +85,14 @@ export PATH="$HOME/development/flutter/bin:$PATH"
 ## 8. 一键门禁：`bin/test.sh`（改完必跑）
 
 ```bash
-bin/test.sh            # 全量：Sim 用例 + 双引擎抓图 + 动效 + 状态 + golden（约 24s）
+bin/test.sh            # 全量：Sim + 双引擎抓图 + 动效 + 状态 + golden + API 存在性 + 日志（约 25s）
 bin/test.sh sim        # 只跑纯 Lua 玩法用例（秒级，改 Sim 先跑这个）
 bin/test.sh love       # 只跑 LÖVE 版抓图链路
 bin/test.sh godot      # 只跑 Godot 版抓图链路
 bin/test.sh --update   # 重建 golden 基线（**只在确认画面改动是想要的时候用**）
 ```
 
-四层，缺一层就有一类 bug 抓不到：
+七层，缺一层就有一类 bug 抓不到：
 
 | 层 | 判什么 | 抓得住的 bug |
 |---|---|---|
@@ -101,12 +101,14 @@ bin/test.sh --update   # 重建 golden 基线（**只在确认画面改动是想
 | **状态不变式** `test_state.lua`（21 条） | `units`/`props`/`wave`/`score` 等取值合法 | 数值跑飞（NaN、负血、越界） |
 | **golden 像素** `test/golden/`（6 PNG） | 关键帧 RMSE ≈ 0 | 画面真的变了但数值对（配色漂移、少画一层） |
 | **走线/战斗状态** `test_march.lua`（逐帧轨迹 + 自证） | 每帧 `x/moving/attacking/cd/hp` + 事件的关系 | 倒退、瞬移、静止漂移、凭空出场、攻击无目标、`over` 后仍动 |
+| **API 存在性** `game/godot/apicheck.lua` | 源码里每个字面 `Class.method` 在 `ClassDB` 里**存在** + 输入/绘制原语**实调** | 引擎改名/删方法（不必等走到那段代码）、参数个数不对 |
+| **日志零脚本错误** `log_gate()` | 两份日志里 `SCRIPT ERROR`/`traceback`/`no method named` = 0 | 跑到了、抛了、又被吞掉（退出码照样 0，画面照样对） |
 
 产物落在 `~/iso_gen/test/{love,godot}/`（禁 `/tmp`），退出码 0/1 可直接进 CI。
 
 ### 门禁本身验过是"会红"的（不是摆设）
 
-故意注入 bug → 看是否被抓 → 还原，四种都验过：
+故意注入 bug → 看是否被抓 → 还原，六种都验过：
 
 | 注入 | 结果 |
 |---|---|
@@ -115,6 +117,13 @@ bin/test.sh --update   # 重建 golden 基线（**只在确认画面改动是想
 | 场外地面偏蓝（数值/动效完全不变） | golden **3 帧全红**（RMSE 0.004~0.015 > 阈值 0.002） |
 | 抓图时直接 `return` 不渲染 | 超时 124 + 0/40 帧，整链路红 |
 | 走线每帧走 4 倍速（注入 `arena.advance`） | `test_march` **5+ 项红**并指名单位（`left/sword@lane0 0.61→0.73 上限0.0284`）|
+| `G.mouse_pos` 改回 `Input.get_mouse_position`（4.x 已删） | **API 门禁红**：`✗ 引擎里没有这个方法: Input.get_mouse_position` + 实调崩 |
+| 往日志里塞一行 `SCRIPT ERROR: Invalid call…` | **日志门禁红**（`ERROR: 9 RID allocations leaked` 这类引擎噪声仍判绿，不会误红）|
+
+> **为什么加后两层**：抓图门禁只走「无头连拍」一条路径。`Input.get_mouse_position`
+> 在 Godot 4.x 已被删除，但那条分支只有**真的点一下鼠标**才会执行 → 门禁 26 项全绿、
+> 窗口一开鼠标一移就崩。`apicheck` 不依赖"运气好走到"，静态扫 + 问 `ClassDB`
+> 直接把「写的名字在引擎里还在不在」变成可证伪的断言。
 
 **教训**：只改纯 Lua 逻辑时 `bin/test.sh sim` 秒级就能给出信号；动画面/配色则必须靠 golden，数值断言一点都抓不到。
 
